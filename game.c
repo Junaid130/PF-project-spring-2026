@@ -1,899 +1,882 @@
-// gcc game.c -o game -lraylib -lm -lpthread -ldl -lrt -lX11
+// Build command (Linux):
+//   gcc game.c -o game -lraylib -lm -lpthread -ldl -lrt -lX11
+//
+// File layout (mirrors potential C++ OOP classes):
+//   1. Assets        -> AssetManager
+//   2. Initialization
+//   3. Spawning & Firing Helpers
+//   4. Update Systems (Player, Camera, Weapons, Bullets, Waves, Boss)
+//   5. Rendering     (Map, Enemies, Boss, Bullets, Player, HUD, Overlays)
+//   6. main()        -> Game loop
+
 #include "game.h"
 #include <math.h>
 #include <string.h>
 
-// we are using these two functions because they need to be called multiple times and i am too lazy for that
+// ─── 1. Assets ────────────────────────────────────────────────────────────────
 
-// spawns an enemy from a template at a random position along the edge of the map
-void spawnEnemy(struct enemy* pool, int index,
-    const struct enemy* template, float boundry_minimum, float boundry_maximum) // const just does not change it
+struct Assets loadAssets(void)
 {
-    pool[index] = *template;
-    pool[index].active    = true;
-    pool[index].isDead    = false;
-    pool[index].deathTimer = 0.0f;
+    struct Assets assets = { 0 };
 
-    int edge = GetRandomValue(0, 3);
-    float pos = GetRandomValue(boundry_minimum, boundry_maximum);
+    // Map textures
+    assets.map_night = LoadTexture(ASSETS_DIR "/maps/map1_night_desert.png");
+    assets.map_day   = LoadTexture(ASSETS_DIR "/maps/map2_day_desert.png");
 
-/*      TOP (edge 0)
-    ┌─────────────────┐
-    │                 │
-LEFT│                 │RIGHT
-(2) │                 │(3)
-    │                 │
-    └─────────────────┘
-        BOTTOM (edge 1)*/
+    // Weapon sound effects
+    assets.snd_rifle   = LoadSound(ASSETS_DIR "/sounds/weapon_rifle.mp3");
+    assets.snd_smg     = LoadSound(ASSETS_DIR "/sounds/weapon_smg.mp3");
+    assets.snd_sniper  = LoadSound(ASSETS_DIR "/sounds/weapon_sniper.mp3");
+    assets.snd_shotgun = LoadSound(ASSETS_DIR "/sounds/weapon_shotgun.mp3");
 
-    if      (edge == 0) { pool[index].x = pos;              pool[index].y = boundry_minimum; } // top
-    else if (edge == 1) { pool[index].x = pos;              pool[index].y = boundry_maximum; } // bottom
-    else if (edge == 2) { pool[index].x = boundry_minimum;  pool[index].y = pos;             } // left
-    else                { pool[index].x = boundry_maximum;  pool[index].y = pos;             } // right
+    // Misc sound effects
+    assets.snd_player_hurt = LoadSound(ASSETS_DIR "/sounds/player_hurt.mp3");
+    assets.snd_game_over   = LoadSound(ASSETS_DIR "/sounds/game_over.mp3");
+
+    // Music streams
+    assets.mus_phase1  = LoadMusicStream(ASSETS_DIR "/sounds/music_phase1.mp3");
+    assets.mus_boss    = LoadMusicStream(ASSETS_DIR "/sounds/music_boss.mp3");
+    assets.mus_running = LoadMusicStream(ASSETS_DIR "/sounds/music_running.mp3");
+
+    return assets;
 }
 
-
-
-void fireEnemyBullet(struct bullet* pool, int poolSize, 
-                            float fromX, float fromY, 
-                            float angle, float speed)
+void unloadAssets(struct Assets* assets)
 {
-    for (int i = 0; i < poolSize; i++)
-    {
-        if (pool[i].active) continue; // find an inactive bullet slot
+    UnloadTexture(assets->map_night);
+    UnloadTexture(assets->map_day);
 
-        pool[i].active = true;
-        pool[i].x      = fromX;
-        pool[i].y      = fromY;
-        pool[i].prevX  = fromX;
-        pool[i].prevY  = fromY;
-        pool[i].dx     = cosf(angle) * speed;
-        pool[i].dy     = sinf(angle) * speed;
+    UnloadSound(assets->snd_rifle);
+    UnloadSound(assets->snd_smg);
+    UnloadSound(assets->snd_sniper);
+    UnloadSound(assets->snd_shotgun);
+    UnloadSound(assets->snd_player_hurt);
+    UnloadSound(assets->snd_game_over);
+
+    UnloadMusicStream(assets->mus_phase1);
+    UnloadMusicStream(assets->mus_boss);
+    UnloadMusicStream(assets->mus_running);
+}
+
+// ─── 2. Initialization ────────────────────────────────────────────────────────
+
+void initPlayer(struct player* p)
+{
+    p->x = 400.0f;
+    p->y = 225.0f;
+    p->speed = 200.0f;
+    p->health = PLAYER_MAX_HEALTH;
+    p->currentframe = 0;
+    p->frameTimer = 0.0f;
+
+    p->walkingframes[0] = LoadTexture(ASSETS_DIR "/player/walk_1.png");
+    p->walkingframes[1] = LoadTexture(ASSETS_DIR "/player/walk_2.png");
+    p->walkingframes[2] = LoadTexture(ASSETS_DIR "/player/walk_3.png");
+    p->deadsprite       = LoadTexture(ASSETS_DIR "/player/dead.png");
+}
+
+void initWeapons(struct weapon weapons[WEAPON_COUNT])
+{
+    //                              name,      dmg, speed,   rate, last,  sniper, shotgun
+    weapons[0] = (struct weapon){ "Pistol",   10,  500.0f, 0.20f, 0.0f, false,  false };
+    weapons[1] = (struct weapon){ "SMG",       5,  650.0f, 0.10f, 0.0f, false,  false };
+    weapons[2] = (struct weapon){ "Sniper",   60, 1500.0f, 0.60f, 0.0f, true,   false };
+    weapons[3] = (struct weapon){ "Rifle",    20,  550.0f, 0.20f, 0.0f, false,  false };
+    weapons[4] = (struct weapon){ "Shotgun",   8,  400.0f, 0.50f, 0.0f, false,  true  };
+
+    weapons[0].weapon_texture    = LoadTexture(ASSETS_DIR "/weapons/pistol.png");
+    weapons[0].crosshair_texture = LoadTexture(ASSETS_DIR "/weapons/pistol_crosshair.png");
+    weapons[1].weapon_texture    = LoadTexture(ASSETS_DIR "/weapons/smg.png");
+    weapons[1].crosshair_texture = LoadTexture(ASSETS_DIR "/weapons/smg_crosshair.png");
+    weapons[2].weapon_texture    = LoadTexture(ASSETS_DIR "/weapons/sniper.png");
+    weapons[2].crosshair_texture = LoadTexture(ASSETS_DIR "/weapons/sniper_crosshair.png");
+    weapons[3].weapon_texture    = LoadTexture(ASSETS_DIR "/weapons/rifle.png");
+    weapons[3].crosshair_texture = LoadTexture(ASSETS_DIR "/weapons/rifle_crosshair.png");
+    weapons[4].weapon_texture    = LoadTexture(ASSETS_DIR "/weapons/shotgun.png");
+    weapons[4].crosshair_texture = LoadTexture(ASSETS_DIR "/weapons/shotgun_crosshair.png");
+}
+
+void initEnemyTemplates(struct enemy* blue, struct enemy* yellow,
+                        struct enemy* gold, struct enemy* boss)
+{
+    //                              name,   x, y, speed, hp,  damage
+    *blue   = (struct enemy){ "Blue", 0, 0, 100,  50, 10 };
+    *yellow = (struct enemy){ "Red",  0, 0, 120,  75, 15 }; // NOTE: named "Red" in original
+    *gold   = (struct enemy){ "Gold", 0, 0,  80, 100, 20 };
+    *boss   = (struct enemy){ "Boss", 0, 0,  60, BOSS_MAX_HEALTH, 30 };
+
+    blue->frames[0]   = LoadTexture(ASSETS_DIR "/enemies/blue/walk_1.png");
+    blue->frames[1]   = LoadTexture(ASSETS_DIR "/enemies/blue/walk_2.png");
+    blue->frames[2]   = LoadTexture(ASSETS_DIR "/enemies/blue/walk_3.png");
+    blue->deadsprite  = LoadTexture(ASSETS_DIR "/enemies/blue/dead.png");
+
+    // NOTE: variable is `yellow` (original color) but its display name is "Red".
+    yellow->frames[0]  = LoadTexture(ASSETS_DIR "/enemies/red/walk_1.png");
+    yellow->frames[1]  = LoadTexture(ASSETS_DIR "/enemies/red/walk_2.png");
+    yellow->frames[2]  = LoadTexture(ASSETS_DIR "/enemies/red/walk_3.png");
+    yellow->deadsprite = LoadTexture(ASSETS_DIR "/enemies/red/dead.png");
+
+    gold->frames[0]  = LoadTexture(ASSETS_DIR "/enemies/gold/walk_1.png");
+    gold->frames[1]  = LoadTexture(ASSETS_DIR "/enemies/gold/walk_2.png");
+    gold->frames[2]  = LoadTexture(ASSETS_DIR "/enemies/gold/walk_3.png");
+    gold->deadsprite = LoadTexture(ASSETS_DIR "/enemies/gold/dead.png");
+
+    boss->frames[0]  = LoadTexture(ASSETS_DIR "/enemies/boss/walk_1.png");
+    boss->frames[1]  = LoadTexture(ASSETS_DIR "/enemies/boss/walk_2.png");
+    boss->frames[2]  = LoadTexture(ASSETS_DIR "/enemies/boss/walk_3.png");
+    boss->deadsprite = LoadTexture(ASSETS_DIR "/enemies/boss/dead.png");
+    boss->active     = false; // activated when entering PHASE_BOSS
+}
+
+void initBulletPool(struct bullet* pool, int poolSize)
+{
+    for (int i = 0; i < poolSize; i++) {
+        pool[i].active = false;
+    }
+}
+
+void initEnemyPool(struct enemy* pool, int poolSize)
+{
+    for (int i = 0; i < poolSize; i++) {
+        pool[i].active     = false;
+        pool[i].isDead     = false;
+        pool[i].deathTimer = 0.0f;
+    }
+}
+
+// ─── 3. Spawning & Firing Helpers ─────────────────────────────────────────────
+
+// Copies an enemy template into pool[index] and places it on a random map edge.
+void spawnEnemy(struct enemy* pool, int index, const struct enemy* tmpl,
+                float boundMin, float boundMax)
+{
+    pool[index]            = *tmpl;
+    pool[index].active     = true;
+    pool[index].isDead     = false;
+    pool[index].deathTimer = 0.0f;
+
+    int edge  = GetRandomValue(0, 3);
+    float pos = (float)GetRandomValue((int)boundMin, (int)boundMax);
+
+    /*       TOP (0)
+        ┌───────────────┐
+    LEFT│               │RIGHT
+     (2)│               │(3)
+        └───────────────┘
+           BOTTOM (1)    */
+    if      (edge == 0) { pool[index].x = pos;      pool[index].y = boundMin; }
+    else if (edge == 1) { pool[index].x = pos;      pool[index].y = boundMax; }
+    else if (edge == 2) { pool[index].x = boundMin; pool[index].y = pos;      }
+    else                { pool[index].x = boundMax; pool[index].y = pos;      }
+}
+
+// Activates the first free bullet slot in `pool` traveling at `angle` (radians).
+void fireEnemyBullet(struct bullet* pool, int poolSize,
+                     float fromX, float fromY, float angle, float speed)
+{
+    for (int i = 0; i < poolSize; i++) {
+        if (pool[i].active) continue;
+
+        pool[i].active   = true;
         pool[i].hastrail = false;
+        pool[i].x        = fromX;
+        pool[i].y        = fromY;
+        pool[i].prevX    = fromX;
+        pool[i].prevY    = fromY;
+        pool[i].dx       = cosf(angle) * speed;
+        pool[i].dy       = sinf(angle) * speed;
         break;
     }
 }
 
-// Main function
-int main()
+// ─── 4. Update Systems ────────────────────────────────────────────────────────
+
+void handleWeaponSwitch(struct player* p, const struct weapon weapons[WEAPON_COUNT])
 {
-    // 1. Initialization
-    InitWindow(screen_width, screen_height, "PF project demo");
-    HideCursor();
-    SetTargetFPS(60);
+    if (IsKeyPressed(KEY_ONE))   p->currentweapon = weapons[0]; // Pistol
+    if (IsKeyPressed(KEY_TWO))   p->currentweapon = weapons[1]; // SMG
+    if (IsKeyPressed(KEY_THREE)) p->currentweapon = weapons[2]; // Sniper
+    if (IsKeyPressed(KEY_FOUR))  p->currentweapon = weapons[3]; // Rifle
+    if (IsKeyPressed(KEY_FIVE))  p->currentweapon = weapons[4]; // Shotgun
+}
 
+void updatePlayer(struct player* p, GameState currentState, float dt,
+                  const struct Assets* assets)
+{
+    bool isMoving = false;
 
-    InitAudioDevice();
-    // Weapon sounds
-    Sound snd_rifle   = LoadSound("assets/In use assets/Sound effects/weapon_rifle.mp3");
-    Sound snd_smg     = LoadSound("assets/In use assets/Sound effects/weapon_smg.mp3");
-    Sound snd_sniper  = LoadSound("assets/In use assets/Sound effects/weapon_sniper.mp3");
-    Sound snd_shotgun = LoadSound("assets/In use assets/Sound effects/weapon_shotgun.mp3");
-
-    // Other sounds
-    Sound snd_damage  = LoadSound("assets/In use assets/Sound effects/Taking damage.mp3");
-    Sound snd_gameover = LoadSound("assets/In use assets/Sound effects/Game over.mp3");
-
-    // Music streams
-    Music mus_phase1 = LoadMusicStream("assets/In use assets/Sound effects/Phase1 Track.mp3");
-    Music mus_boss   = LoadMusicStream("assets/In use assets/Sound effects/Boss Track.mp3");
-    Music mus_run    = LoadMusicStream("assets/In use assets/Sound effects/Running.mp3");
-
-    PlayMusicStream(mus_phase1); // start phase 1 music immediately
-
-    struct player player1;  
-    player1.x = 400;
-    player1.y = 225;
-    player1.speed = 200;
-    player1.health = 100;
-
-    // camera setup
-    Camera2D camera = { 0 };
-    camera.target   = (Vector2){ player1.x, player1.y }; // camera follows me
-    camera.offset   = (Vector2){ screen_width / 2.0f, screen_height / 2.0f }; // center of the screen
-    camera.rotation = 0.0f;
-    camera.zoom     = 1.0f;
-
-    // Loading player animation frames
-    player1.walkingframes[0] = LoadTexture("assets/In use assets/P1 animation/tile_0012.png");
-    player1.walkingframes[1] = LoadTexture("assets/In use assets/P1 animation/tile_0013.png");
-    player1.walkingframes[2] = LoadTexture("assets/In use assets/P1 animation/tile_0014.png");
-    player1.deadsprite       = LoadTexture("assets/In use assets/P1 animation/tile_0015.png");
-    player1.currentframe     = 0;
-    player1.frameTimer       = 0.0f; // for animation
-
-    // defines weapons       name,   damage, bspeed,  rate, time,isSniper, isShotgun,;
-    struct weapon pistol  = { "Pistol",  10,  500.0f, 0.20f, 0.0f, false, false };
-    struct weapon smg     = { "SMG",      5,  650.0f, 0.10f, 0.0f, false, false };
-    struct weapon sniper  = { "Sniper",  60, 1500.0f, 0.60f, 0.0f, true,  false };
-    struct weapon rifle   = { "Rifle",   20,  550.0f, 0.20f, 0.0f, false, false };
-    struct weapon shotgun = { "Shotgun",  8,  400.0f, 0.50f, 0.0f, false, true  };
-
-    pistol.weapon_texture     = LoadTexture("assets/In use assets/Weapons/tile_0010.png");
-    pistol.crosshair_texture  = LoadTexture("assets/In use assets/Weapons/tile_0010 crosshair.png");
-    smg.weapon_texture        = LoadTexture("assets/In use assets/Weapons/tile_0012.png");
-    smg.crosshair_texture     = LoadTexture("assets/In use assets/Weapons/tile_0012 crosshair.png");
-    sniper.weapon_texture     = LoadTexture("assets/In use assets/Weapons/tile_0013.png");
-    sniper.crosshair_texture  = LoadTexture("assets/In use assets/Weapons/tile_0013 crosshair.png");
-    rifle.weapon_texture      = LoadTexture("assets/In use assets/Weapons/tile_0015.png");
-    rifle.crosshair_texture   = LoadTexture("assets/In use assets/Weapons/tile_0015 crosshair.png");
-    shotgun.weapon_texture    = LoadTexture("assets/In use assets/Weapons/tile_0017.png");
-    shotgun.crosshair_texture = LoadTexture("assets/In use assets/Weapons/tile_0017 crosshair.png");
-    player1.currentweapon = pistol;
-
-    // Array for bullets initializated
-    struct bullet bullets[max_bullets];
-    for (int i = 0; i < max_bullets; i++) bullets[i].active = false;
-
-    //                    name,    x,   y, speed, health, damage
-    struct enemy blue   = { "Blue",  0, 0, 100,  50, 10 };
-    struct enemy yellow = { "Red",   0, 0, 120,  75, 15 };
-    struct enemy gold   = { "Gold",  0, 0,  80, 100, 20 };
-    struct enemy boss   = { "Boss",  0, 0,  60, 500, 30 };
-
-    blue.frames[0]   = LoadTexture("assets/In use assets/Enemies/Enemy 1/tile_0000.png");
-    blue.frames[1]   = LoadTexture("assets/In use assets/Enemies/Enemy 1/tile_0001.png");
-    blue.frames[2]   = LoadTexture("assets/In use assets/Enemies/Enemy 1/tile_0002.png");
-    blue.deadsprite  = LoadTexture("assets/In use assets/Enemies/Enemy 1/tile_0003.png");
-
-    yellow.frames[0]  = LoadTexture("assets/In use assets/Enemies/Enemy 2/tile_0004.png");
-    yellow.frames[1]  = LoadTexture("assets/In use assets/Enemies/Enemy 2/tile_0005.png");
-    yellow.frames[2]  = LoadTexture("assets/In use assets/Enemies/Enemy 2/tile_0006.png");
-    yellow.deadsprite = LoadTexture("assets/In use assets/Enemies/Enemy 2/tile_0007.png");
-
-    gold.frames[0]  = LoadTexture("assets/In use assets/Enemies/Enemy 3/tile_0008.png");
-    gold.frames[1]  = LoadTexture("assets/In use assets/Enemies/Enemy 3/tile_0009.png");
-    gold.frames[2]  = LoadTexture("assets/In use assets/Enemies/Enemy 3/tile_0010.png");
-    gold.deadsprite = LoadTexture("assets/In use assets/Enemies/Enemy 3/tile_0011.png");
-
-    boss.frames[0]  = LoadTexture("assets/In use assets/Enemies/Enemy 4/tile_0012.png");
-    boss.frames[1]  = LoadTexture("assets/In use assets/Enemies/Enemy 4/tile_0013.png");
-    boss.frames[2]  = LoadTexture("assets/In use assets/Enemies/Enemy 4/tile_0014.png");
-    boss.deadsprite = LoadTexture("assets/In use assets/Enemies/Enemy 4/tile_0015.png");
-    boss.active     = false; // boss only active in final phase
-
-    // maps
-    Texture2D map1_texture = LoadTexture("assets/In use assets/Maps/Map1_final.png");  // purple night desert
-    Texture2D map2_texture = LoadTexture("assets/In use assets/Maps/Map2.png");        // sandy day desert
-
-    // starts with map 1 
-    GameState currentState = STATE_MAP1; // remmeber the typedef emum we used back there
-
-    int roundConfig[5][3] = {
-    //  blue, yellow, gold counts for each round
-        {2, 0, 0},
-        {3, 2, 0},
-        {4, 2, 1},
-        {4, 4, 2},
-        {6, 4, 3}, 
-    };
-    int currentRound = 0;   // 0-4 for round 1-5
-
-    // fighting phase
-    RoundPhase phase  = PHASE_FIGHTING;
-    bool needsSpawn   = true;    // starts spawn
-
-    
-    struct enemy enemies[MAX_ENEMIES]; 
-    for (int i = 0; i < MAX_ENEMIES; i++) {
-        enemies[i].active    = false;
-        enemies[i].isDead    = false;
-        enemies[i].deathTimer = 0.0f; // makes them active 
+    // WASD movement (blocked once dead)
+    if (p->health > 0) {
+        if (IsKeyDown(KEY_D)) { p->x += p->speed * dt; isMoving = true; }
+        if (IsKeyDown(KEY_A)) { p->x -= p->speed * dt; isMoving = true; }
+        if (IsKeyDown(KEY_W)) { p->y -= p->speed * dt; isMoving = true; }
+        if (IsKeyDown(KEY_S)) { p->y += p->speed * dt; isMoving = true; }
     }
 
-    // setups enemy animation
-    int   enemyFrame      = 0;
-    float enemyFrameTimer = 0.0f;
+    // Clamp player inside the active map's walkable rectangle
+    float minBound = (currentState == STATE_MAP1) ? MAP1_BOUND_MIN : MAP2_BOUND_MIN;
+    float maxBound = (currentState == STATE_MAP1) ? MAP1_BOUND_MAX : MAP2_BOUND_MAX;
+    if (p->x < minBound) p->x = minBound;
+    if (p->x > maxBound) p->x = maxBound;
+    if (p->y < minBound) p->y = minBound;
+    if (p->y > maxBound) p->y = maxBound;
 
-    // BOSS fight stuff
-    float bossShootTimer   = 0.0f;  // time since the last attack was fired
-    float bossPatternTimer = 0.0f;  // time spent in the current pattern (has 3 attack patterns)
-    int   bossPattern      = 0;     // 0 = spiral, 1 = aimed burst, 2 = ring blast
-    float bossSpiralAngle  = 0.0f;  // accumulates to rotate the spiral each volley (for spin attack)
-    int   bossFrame        = 0;     // animation frame for the boss sprite
-    float bossFrameTimer   = 0.0f;
-
-    // added different bullets to seperate from main player bullets
-    struct bullet ebullets[MAX_ENEMY_BULLETS];
-    for (int i = 0; i < MAX_ENEMY_BULLETS; i++) ebullets[i].active = false;
-
-    // adds tick damage to avoid instakill
-    float playerDmgCooldown = 0.0f;
-
-    // intermission timer for between rounds
-    #define INTERMISSION_DURATION 2.5f
-    float intermissionTimer = 0.0f;
-
-    // player death timer
-    float playerDeathTimer   = 0.0f;
-    bool  playerDeathPlaying = false; 
-
-    // MAIN GAME LOOP
-    while (!WindowShouldClose())
-    {
-        // deltatime tells me time it took to process the last frame
-        float deltatime  = GetFrameTime();
-        // currenttime tells me the time the window has been open for fire rate
-        float currenttime = GetTime();
-        // for animation of player
-        bool ismoving = false;
-
-        UpdateMusicStream(mus_phase1);
-        UpdateMusicStream(mus_boss);
-        UpdateMusicStream(mus_run);
-
-        // GAME LOGIC
-        Vector2 mouseScreen = GetMousePosition();
-        Vector2 mouseWorld  = GetScreenToWorld2D(mouseScreen, camera); // makes mouse position relative to camera for better aiming instead of using GetMousePosition()
-
-        // Tick player damage cooldown
-        playerDmgCooldown = playerDmgCooldown - deltatime;
-
-        // Weapon Switching temporary
-        if (IsKeyPressed(KEY_ONE))   player1.currentweapon = pistol;
-        if (IsKeyPressed(KEY_TWO))   player1.currentweapon = smg;
-        if (IsKeyPressed(KEY_THREE)) player1.currentweapon = sniper;
-        if (IsKeyPressed(KEY_FOUR))  player1.currentweapon = rifle;
-        if (IsKeyPressed(KEY_FIVE))  player1.currentweapon = shotgun;
-
-        // Movement of player
-        // speed * deltatime makes movement based on frame time. in order to keep it consistent
-        if(player1.health > 0){ // prevents movement when dead
-        if (IsKeyDown(KEY_D)) { player1.x += player1.speed * deltatime; ismoving = true; }
-        if (IsKeyDown(KEY_A)) { player1.x -= player1.speed * deltatime; ismoving = true; }
-        if (IsKeyDown(KEY_W)) { player1.y -= player1.speed * deltatime; ismoving = true; }
-        if (IsKeyDown(KEY_S)) { player1.y += player1.speed * deltatime; ismoving = true; }
+    // Walk cycle animation & footstep audio
+    if (isMoving) {
+        p->frameTimer += dt;
+        if (p->frameTimer >= ANIM_FRAME_DURATION) {
+            p->currentframe = (p->currentframe + 1) % ANIM_FRAME_COUNT;
+            p->frameTimer   = 0.0f;
         }
+        if (!IsMusicStreamPlaying(assets->mus_running)) PlayMusicStream(assets->mus_running);
+    } else {
+        p->currentframe = 0;
+        if (IsMusicStreamPlaying(assets->mus_running)) StopMusicStream(assets->mus_running);
+    }
+}
 
-        // Collision for both maps
-        if (currentState == STATE_MAP1)
-        {
-            if (player1.x < MAP1_BOUND_MIN) player1.x = MAP1_BOUND_MIN;
-            if (player1.x > MAP1_BOUND_MAX) player1.x = MAP1_BOUND_MAX;
-            if (player1.y < MAP1_BOUND_MIN) player1.y = MAP1_BOUND_MIN;
-            if (player1.y > MAP1_BOUND_MAX) player1.y = MAP1_BOUND_MAX;
-        }
-        else // STATE_MAP2
-        {
-            if (player1.x < MAP2_BOUND_MIN) player1.x = MAP2_BOUND_MIN;
-            if (player1.x > MAP2_BOUND_MAX) player1.x = MAP2_BOUND_MAX;
-            if (player1.y < MAP2_BOUND_MIN) player1.y = MAP2_BOUND_MIN;
-            if (player1.y > MAP2_BOUND_MAX) player1.y = MAP2_BOUND_MAX;
-        }
+void updateCameraFollow(Camera2D* camera, const struct player* p,
+                        Vector2 mouseWorld, float dt)
+{
+    // Bias camera slightly toward the mouse cursor for look-ahead aiming
+    Vector2 target = {
+        p->x * 0.80f + mouseWorld.x * 0.20f,
+        p->y * 0.80f + mouseWorld.y * 0.20f
+    };
 
-        // Animation logic
-        if (ismoving) {
-            player1.frameTimer += deltatime;
-            if (player1.frameTimer >= 0.15f) { // aka if enough time has passed, switch frame
-                player1.currentframe = (player1.currentframe + 1) % 3; // Loop through 3 frames
-                player1.frameTimer = 0;
+    float smoothness = 5.0f * dt;
+    camera->target.x += (target.x - camera->target.x) * smoothness;
+    camera->target.y += (target.y - camera->target.y) * smoothness;
+}
 
+void handlePlayerShooting(struct player* p, struct bullet* bullets,
+                          Vector2 mouseWorld, float currentTime,
+                          const struct Assets* assets)
+{
+    if (!IsMouseButtonDown(MOUSE_LEFT_BUTTON)) return;
+    if (currentTime - p->currentweapon.lastfiretime < p->currentweapon.firerate) return;
+
+    int shotCount = p->currentweapon.isShotgun ? SHOTGUN_PELLET_COUNT : 1;
+    float baseAngle = atan2f(mouseWorld.y - p->y, mouseWorld.x - p->x);
+
+    for (int shot = 0; shot < shotCount; shot++) {
+        for (int i = 0; i < MAX_PLAYER_BULLETS; i++) {
+            if (bullets[i].active) continue;
+
+            float finalAngle = baseAngle;
+            if (p->currentweapon.isShotgun) {
+                float spread = (float)GetRandomValue(-SHOTGUN_SPREAD_DEG, SHOTGUN_SPREAD_DEG);
+                finalAngle += spread * DEG2RAD;
             }
+
+            bullets[i].active   = true;
+            bullets[i].hastrail = p->currentweapon.isSniper;
+            bullets[i].x        = p->x;
+            bullets[i].y        = p->y;
+            bullets[i].prevX    = p->x;
+            bullets[i].prevY    = p->y;
+            bullets[i].dx       = cosf(finalAngle) * p->currentweapon.bulletspeed;
+            bullets[i].dy       = sinf(finalAngle) * p->currentweapon.bulletspeed;
+            break;
+        }
+    }
+
+    p->currentweapon.lastfiretime = currentTime;
+
+    // Weapon audio (NOTE: SMG, Rifle, and Pistol all currently play snd_rifle)
+    if      (p->currentweapon.isSniper)                         PlaySound(assets->snd_sniper);
+    else if (p->currentweapon.isShotgun)                        PlaySound(assets->snd_shotgun);
+    else if (strcmp(p->currentweapon.name, "SMG")    == 0)      PlaySound(assets->snd_rifle);
+    else if (strcmp(p->currentweapon.name, "Rifle")  == 0)      PlaySound(assets->snd_rifle);
+    else if (strcmp(p->currentweapon.name, "Pistol") == 0)      PlaySound(assets->snd_rifle);
+}
+
+void updateBullets(struct bullet* pool, int poolSize, float dt,
+                   float minX, float maxX, float minY, float maxY)
+{
+    for (int i = 0; i < poolSize; i++) {
+        if (!pool[i].active) continue;
+
+        pool[i].prevX = pool[i].x;
+        pool[i].prevY = pool[i].y;
+        pool[i].x    += pool[i].dx * dt;
+        pool[i].y    += pool[i].dy * dt;
+
+        // Deactivate bullets that leave the cull box
+        if (pool[i].x < minX || pool[i].x > maxX ||
+            pool[i].y < minY || pool[i].y > maxY) {
+            pool[i].active = false;
+        }
+    }
+}
+
+void updateWaveSystem(struct enemy* enemies, struct bullet* bullets,
+                      struct player* p, struct BossState* boss,
+                      const struct enemy* blue, const struct enemy* yellow,
+                      const struct enemy* gold, const int roundConfig[TOTAL_WAVES][3],
+                      int currentRound, bool* needsSpawn,
+                      int* enemyFrame, float* enemyFrameTimer,
+                      float* playerDmgCooldown, float* intermissionTimer,
+                      RoundPhase* phase, GameState* currentState,
+                      bool* playerDeathPlaying, float* playerDeathTimer,
+                      const struct Assets* assets, float dt)
+{
+    if (*phase != PHASE_FIGHTING || *currentState != STATE_MAP1) return;
+
+    // 1. Spawn the current wave if requested
+    if (*needsSpawn) {
+        *needsSpawn = false;
+        int slot = 0;
+
+        for (int n = 0; n < roundConfig[currentRound][0]; n++, slot++)
+            spawnEnemy(enemies, slot, blue,   MAP1_BOUND_MIN, MAP1_BOUND_MAX);
+        for (int n = 0; n < roundConfig[currentRound][1]; n++, slot++)
+            spawnEnemy(enemies, slot, yellow, MAP1_BOUND_MIN, MAP1_BOUND_MAX);
+        for (int n = 0; n < roundConfig[currentRound][2]; n++, slot++)
+            spawnEnemy(enemies, slot, gold,   MAP1_BOUND_MIN, MAP1_BOUND_MAX);
+    }
+
+    // 2. Advance shared enemy walk animation frame
+    *enemyFrameTimer += dt;
+    if (*enemyFrameTimer >= ANIM_FRAME_DURATION) {
+        *enemyFrame      = (*enemyFrame + 1) % ANIM_FRAME_COUNT;
+        *enemyFrameTimer = 0.0f;
+    }
+
+    // 3. Move enemies toward player & apply contact damage
+    for (int i = 0; i < MAX_ENEMIES; i++) {
+        if (!enemies[i].active) continue;
+
+        float toPlayerX = p->x - enemies[i].x;
+        float toPlayerY = p->y - enemies[i].y;
+        float dist      = sqrtf(toPlayerX * toPlayerX + toPlayerY * toPlayerY);
+
+        if (dist > 1.0f) { // guard against divide-by-zero
+            enemies[i].x += (toPlayerX / dist) * enemies[i].speed * dt;
+            enemies[i].y += (toPlayerY / dist) * enemies[i].speed * dt;
+        }
+
+        if (dist < ENEMY_CONTACT_RADIUS && *playerDmgCooldown <= 0.0f) {
+            p->health          -= enemies[i].damage;
+            *playerDmgCooldown  = PLAYER_ENEMY_HIT_CD;
+            PlaySound(assets->snd_player_hurt);
+        }
+    }
+
+    // 4. Player bullets vs. enemies
+    for (int b = 0; b < MAX_PLAYER_BULLETS; b++) {
+        if (!bullets[b].active) continue;
+
+        for (int e = 0; e < MAX_ENEMIES; e++) {
+            if (!enemies[e].active) continue;
+
+            float dx = bullets[b].x - enemies[e].x;
+            float dy = bullets[b].y - enemies[e].y;
+            if (sqrtf(dx * dx + dy * dy) < ENEMY_BULLET_HIT_RADIUS) {
+                enemies[e].health -= p->currentweapon.damage;
+                bullets[b].active  = false;
+
+                if (enemies[e].health <= 0) {
+                    enemies[e].active     = false;
+                    enemies[e].isDead     = true;
+                    enemies[e].deathTimer = 0.0f;
+                }
+                break; // one bullet hits at most one enemy
+            }
+        }
+    }
+
+    // 5. Tick corpse linger timers
+    for (int i = 0; i < MAX_ENEMIES; i++) {
+        if (!enemies[i].isDead) continue;
+        enemies[i].deathTimer += dt;
+        if (enemies[i].deathTimer >= DEATH_LINGER_TIME) {
+            enemies[i].isDead = false;
+        }
+    }
+
+    // 6. Check wave completion -> intermission or boss transition
+    bool anyAlive = false;
+    for (int i = 0; i < MAX_ENEMIES; i++) {
+        if (enemies[i].active) { anyAlive = true; break; }
+    }
+
+    if (!anyAlive) {
+        if (currentRound < TOTAL_WAVES - 1) {
+            *phase             = PHASE_INTERMISSION;
+            *intermissionTimer = 0.0f;
         } else {
-            player1.currentframe = 0; // not moving
+            // Transition from Map 1 waves to Map 2 boss arena
+            *phase        = PHASE_BOSS;
+            *currentState = STATE_MAP2;
+            StopMusicStream(assets->mus_phase1);
+            PlayMusicStream(assets->mus_boss);
+
+            p->x = MAP_PIXEL_SIZE / 2.0f;
+            p->y = MAP_PIXEL_SIZE / 2.0f + 300.0f;
+
+            boss->entity.active = true;
+            boss->entity.health = BOSS_MAX_HEALTH;
+            boss->entity.x      = MAP_PIXEL_SIZE / 2.0f;
+            boss->entity.y      = MAP2_BOUND_MIN + 120.0f;
+
+            // Clear stray player bullets for a clean arena start
+            initBulletPool(bullets, MAX_PLAYER_BULLETS);
         }
-        if (ismoving) {
-            if (!IsMusicStreamPlaying(mus_run)) PlayMusicStream(mus_run);
-                } else {
-                    if (IsMusicStreamPlaying(mus_run)) StopMusicStream(mus_run);
-                    player1.currentframe = 0;
-                }
+    }
 
+    // 7. Trigger player death linger (NOTE: snd_game_over is only played in boss phase in original)
+    if (p->health <= 0 && !*playerDeathPlaying) {
+        *playerDeathPlaying = true;
+        *playerDeathTimer   = 0.0f;
+    }
+}
 
-        // for camera movemnent
-        Vector2 targetDestination = {
-            player1.x * 0.80f + mouseWorld.x * 0.20f,
-            player1.y * 0.80f + mouseWorld.y * 0.20f
-        };
+void updateBoss(struct BossState* boss, struct bullet* ebullets,
+                struct bullet* bullets, struct player* p,
+                float* playerDmgCooldown, RoundPhase* phase,
+                bool* playerDeathPlaying, float* playerDeathTimer,
+                const struct Assets* assets, float dt)
+{
+    if (*phase != PHASE_BOSS || !boss->entity.active) return;
 
-        // smoothning camra
-        float smoothness = 5.0f * deltatime; 
-        camera.target.x += (targetDestination.x - camera.target.x) * smoothness;
-        camera.target.y += (targetDestination.y - camera.target.y) * smoothness;
+    // 1. Orbit around the center of Map 2
+    float arenaX     = MAP_PIXEL_SIZE / 2.0f;
+    float arenaY     = MAP_PIXEL_SIZE / 2.0f;
+    float orbitAngle = atan2f(boss->entity.y - arenaY, boss->entity.x - arenaX)
+                       + BOSS_ORBIT_SPEED * dt;
+    boss->entity.x = arenaX + cosf(orbitAngle) * BOSS_ORBIT_RADIUS;
+    boss->entity.y = arenaY + sinf(orbitAngle) * BOSS_ORBIT_RADIUS;
 
+    // 2. Boss walk animation
+    boss->frameTimer += dt;
+    if (boss->frameTimer >= ANIM_FRAME_DURATION) {
+        boss->frame      = (boss->frame + 1) % ANIM_FRAME_COUNT;
+        boss->frameTimer = 0.0f;
+    }
 
-        // shooting
-        if (IsMouseButtonDown(MOUSE_LEFT_BUTTON))
-        {
-            if (currenttime - player1.currentweapon.lastfiretime >= player1.currentweapon.firerate)  // enough time since last shot
-            {
-                int shotCount = player1.currentweapon.isShotgun ? 6 : 1;  // shotgun 6 shots others 1 shot
+    // 3. Cycle attack pattern every BOSS_PATTERN_DURATION seconds
+    boss->patternTimer += dt;
+    if (boss->patternTimer >= BOSS_PATTERN_DURATION) {
+        boss->pattern      = (boss->pattern + 1) % 3;
+        boss->patternTimer = 0.0f;
+        boss->shootTimer   = 0.0f;
+    }
 
-                for (int shot = 0; shot < shotCount; shot++)
-                {
-                    for (int i = 0; i < max_bullets; i++)  // 6 times for shotgun 1 for other weapons
-                    {
-                        if (!bullets[i].active) // find inactive bullet slot
-                        {
-                            float baseAngle = atan2f(mouseWorld.y - player1.y, mouseWorld.x - player1.x);
-                            // angle from player to mouse in radians using antan2f which gives us the angle via arc tangent of y/x,
-                            // https://youtu.be/Nn41uuVfvwU?t=157
+    // 4. Fire current attack pattern
+    boss->shootTimer += dt;
 
-                            float finalAngle = baseAngle;
-                            if (player1.currentweapon.isShotgun == true) { // for shotgun spread
-                                float spread = (float)GetRandomValue(-10, 10);
-                                finalAngle += spread * DEG2RAD; // convert spread to radians b/c that is what raylib uses and add to base angle
-                            }
-                            
-                            // bullets array
-                            bullets[i].active   = true;
-                            bullets[i].hastrail = player1.currentweapon.isSniper; // mark for trail drawing
-                            bullets[i].x        = player1.x;
-                            bullets[i].y        = player1.y;
-                            // Set initial trail point of starting
-                            bullets[i].prevX = player1.x;
-                            bullets[i].prevY = player1.y;
+    if (boss->pattern == 0 && boss->shootTimer >= 0.15f) {
+        // Pattern 0: Rotating 8-way spiral
+        boss->spiralAngle += 22.5f * DEG2RAD;
+        for (int shot = 0; shot < 8; shot++) {
+            float angle = boss->spiralAngle + shot * (360.0f / 8.0f) * DEG2RAD;
+            fireEnemyBullet(ebullets, MAX_ENEMY_BULLETS,
+                            boss->entity.x, boss->entity.y, angle, BOSS_BULLET_SPEED);
+        }
+        boss->shootTimer = 0.0f;
+    } else if (boss->pattern == 1 && boss->shootTimer >= 0.55f) {
+        // Pattern 1: 5-shot aimed spread toward the player
+        float aimAngle = atan2f(p->y - boss->entity.y, p->x - boss->entity.x);
+        for (int shot = -2; shot <= 2; shot++) {
+            float angle = aimAngle + shot * 12.0f * DEG2RAD;
+            fireEnemyBullet(ebullets, MAX_ENEMY_BULLETS,
+                            boss->entity.x, boss->entity.y, angle, BOSS_BULLET_SPEED);
+        }
+        boss->shootTimer = 0.0f;
+    } else if (boss->pattern == 2 && boss->shootTimer >= 0.85f) {
+        // Pattern 2: 12-way radial ring blast
+        for (int shot = 0; shot < 12; shot++) {
+            float angle = shot * (360.0f / 12.0f) * DEG2RAD;
+            fireEnemyBullet(ebullets, MAX_ENEMY_BULLETS,
+                            boss->entity.x, boss->entity.y, angle, BOSS_BULLET_SPEED);
+        }
+        boss->shootTimer = 0.0f;
+    }
 
-                            // final angle is the one we got above and this is it cos for x and sin for y to get the directional vector and then multiply by speed to get velocity of bullet
-                            bullets[i].dx = cosf(finalAngle) * player1.currentweapon.bulletspeed;
-                            bullets[i].dy = sinf(finalAngle) * player1.currentweapon.bulletspeed;
+    // 5. Move enemy bullets
+    updateBullets(ebullets, MAX_ENEMY_BULLETS, dt,
+                  -200.0f, MAP_PIXEL_SIZE + 200.0f,
+                  -200.0f, MAP_PIXEL_SIZE + 200.0f);
 
-                            break; // breaks once appropriate exit is found
-                        }
-                    }
-                }
-                player1.currentweapon.lastfiretime = currenttime; // reset fire timer
+    // 6. Player bullets vs. boss
+    for (int b = 0; b < MAX_PLAYER_BULLETS; b++) {
+        if (!bullets[b].active) continue;
+        float dx = bullets[b].x - boss->entity.x;
+        float dy = bullets[b].y - boss->entity.y;
+        if (sqrtf(dx * dx + dy * dy) < BOSS_BULLET_HIT_RADIUS) {
+            boss->entity.health -= p->currentweapon.damage;
+            bullets[b].active    = false;
+        }
+    }
 
-                player1.currentweapon.lastfiretime = currenttime;
+    // 7. Boss bullets vs. player
+    for (int i = 0; i < MAX_ENEMY_BULLETS; i++) {
+        if (!ebullets[i].active) continue;
+        float dx = ebullets[i].x - p->x;
+        float dy = ebullets[i].y - p->y;
+        if (sqrtf(dx * dx + dy * dy) < PLAYER_EBULLET_RADIUS && *playerDmgCooldown <= 0.0f) {
+            p->health          -= boss->entity.damage;
+            ebullets[i].active  = false;
+            *playerDmgCooldown  = PLAYER_BOSS_HIT_CD;
+        }
+    }
 
-                // Play the right weapon sound
-                if      (player1.currentweapon.isSniper)  PlaySound(snd_sniper);
-                else if (player1.currentweapon.isShotgun) PlaySound(snd_shotgun);
-                else if (strcmp(player1.currentweapon.name, "SMG")   == 0) PlaySound(snd_rifle);
-                else if (strcmp(player1.currentweapon.name, "Rifle") == 0) PlaySound(snd_rifle);
-                else if (strcmp(player1.currentweapon.name, "Pistol") == 0) PlaySound(snd_rifle); // pistol uses rifle sound
-            }
+    // 8. Win / loss checks
+    if (boss->entity.health <= 0) {
+        boss->entity.active = false;
+        *phase = PHASE_WIN;
+    }
+
+    if (p->health <= 0 && !*playerDeathPlaying) {
+        *playerDeathPlaying = true;
+        *playerDeathTimer   = 0.0f;
+        PlaySound(assets->snd_game_over);
+        StopMusicStream(assets->mus_phase1);
+        StopMusicStream(assets->mus_boss);
+    }
+}
+
+// ─── 5. Rendering ─────────────────────────────────────────────────────────────
+
+void drawMap(GameState currentState, const struct Assets* assets)
+{
+    Texture2D map = (currentState == STATE_MAP1) ? assets->map_night : assets->map_day;
+    DrawTexture(map, 0, 0, WHITE);
+}
+
+void drawEnemies(const struct enemy* enemies, int enemyFrame)
+{
+    for (int i = 0; i < MAX_ENEMIES; i++) {
+        // Corpse sprite during death linger
+        if (enemies[i].isDead) {
+            const Texture2D* corpse = &enemies[i].deadsprite;
+            DrawTexturePro(*corpse,
+                (Rectangle){ 0, 0, (float)corpse->width, (float)corpse->height },
+                (Rectangle){ enemies[i].x, enemies[i].y,
+                             (float)corpse->width * 1.5f, (float)corpse->height * 1.5f },
+                (Vector2){ (float)corpse->width * 0.75f, (float)corpse->height * 0.75f },
+                0.0f, WHITE);
+            continue;
         }
 
-        // Update Bullets
-        for (int i = 0; i < max_bullets; i++)
-        {
-            if (bullets[i].active) // finds the active bullets and updates them
-            {
-                // Save current position as previous before moving
-                bullets[i].prevX = bullets[i].x;
-                bullets[i].prevY = bullets[i].y;
+        if (!enemies[i].active) continue;
 
-                // move bullet based on velocity and deltatime for consistency across each frame
-                bullets[i].x += bullets[i].dx * deltatime;
-                bullets[i].y += bullets[i].dy * deltatime;
+        // Live animated sprite
+        Texture2D frame = enemies[i].frames[enemyFrame];
+        DrawTexturePro(frame,
+            (Rectangle){ 0, 0, (float)frame.width, (float)frame.height },
+            (Rectangle){ enemies[i].x, enemies[i].y,
+                         (float)frame.width * 1.5f, (float)frame.height * 1.5f },
+            (Vector2){ (float)frame.width * 0.75f, (float)frame.height * 0.75f },
+            0.0f, WHITE);
 
-                if (bullets[i].x < -3000 || bullets[i].x > 4000 || 
-                    bullets[i].y < -3000 || bullets[i].y > 4000)
-                {
-                    bullets[i].active = false;
-                } //removes bullets when they are far away
-            }
+        // World-space health bar (NOTE: maxHP is inferred from damage in the original;
+        // storing maxHealth directly on Enemy in C++ avoids this hack.)
+        int barWidth  = 40;
+        int maxHP     = (enemies[i].damage == 10) ? 50
+                      : (enemies[i].damage == 15) ? 75 : 100;
+        int fillWidth = (int)(barWidth * ((float)enemies[i].health / maxHP));
+        DrawRectangle((int)enemies[i].x - barWidth / 2, (int)enemies[i].y - 32, barWidth,  5, DARKGRAY);
+        DrawRectangle((int)enemies[i].x - barWidth / 2, (int)enemies[i].y - 32, fillWidth, 5, GREEN);
+    }
+}
+
+void drawBoss(const struct BossState* boss)
+{
+    Texture2D frame = boss->entity.frames[boss->frame];
+    DrawTexturePro(frame,
+        (Rectangle){ 0, 0, (float)frame.width, (float)frame.height },
+        (Rectangle){ boss->entity.x, boss->entity.y,
+                     (float)frame.width * 3.0f, (float)frame.height * 3.0f },
+        (Vector2){ (float)frame.width * 1.5f, (float)frame.height * 1.5f },
+        0.0f, RED);
+
+    // World-space health bar above boss
+    int bossBarW    = 90;
+    int bossBarFill = (int)(bossBarW * ((float)boss->entity.health / (float)BOSS_MAX_HEALTH));
+    if (bossBarFill < 0) bossBarFill = 0;
+    DrawRectangle((int)boss->entity.x - bossBarW / 2, (int)boss->entity.y - 72, bossBarW,    8, DARKGRAY);
+    DrawRectangle((int)boss->entity.x - bossBarW / 2, (int)boss->entity.y - 72, bossBarFill, 8, MAROON);
+}
+
+void drawBullets(const struct bullet* playerBullets, const struct bullet* enemyBullets)
+{
+    // Boss projectiles
+    for (int i = 0; i < MAX_ENEMY_BULLETS; i++) {
+        if (!enemyBullets[i].active) continue;
+        DrawCircle((int)enemyBullets[i].x, (int)enemyBullets[i].y, 8, ORANGE);
+        DrawCircle((int)enemyBullets[i].x, (int)enemyBullets[i].y, 4, YELLOW);
+    }
+
+    // Player bullets (+ sniper trail)
+    for (int i = 0; i < MAX_PLAYER_BULLETS; i++) {
+        if (!playerBullets[i].active) continue;
+        if (playerBullets[i].hastrail) {
+            DrawLineEx((Vector2){ playerBullets[i].prevX, playerBullets[i].prevY },
+                       (Vector2){ playerBullets[i].x,     playerBullets[i].y },
+                       1.0f, RED);
         }
+        DrawCircle((int)playerBullets[i].x, (int)playerBullets[i].y, 5, BLACK);
+    }
+}
 
-        // wave system aka enemy spawning system
-        if (phase == PHASE_FIGHTING && currentState == STATE_MAP1)
-        {
-            // if enemies need to be spawned
-            if (needsSpawn)
-            {
-                needsSpawn = false;
-                int slot   = 0;
+void drawPlayer(const struct player* p, Vector2 mouseWorld, bool playerDeathPlaying)
+{
+    if (playerDeathPlaying) {
+        Texture2D dead = p->deadsprite;
+        DrawTexturePro(dead,
+            (Rectangle){ 0, 0, (float)dead.width, (float)dead.height },
+            (Rectangle){ p->x, p->y, (float)dead.width * 2.0f, (float)dead.height * 2.0f },
+            (Vector2){ (float)dead.width, (float)dead.height },
+            0.0f, WHITE);
+        return;
+    }
 
-                int blueCount   = roundConfig[currentRound][0];
-                int yellowCount = roundConfig[currentRound][1];
-                int goldCount   = roundConfig[currentRound][2];
+    // Flip sprite horizontally when aiming left
+    float flip = (mouseWorld.x < p->x) ? -1.0f : 1.0f;
+    Texture2D frame = p->walkingframes[p->currentframe];
 
-                for (int n = 0; n < blueCount;   n++, slot++)  // calls function for each enemy
-                    spawnEnemy(enemies, slot, &blue,   MAP1_BOUND_MIN, MAP1_BOUND_MAX);
-                for (int n = 0; n < yellowCount; n++, slot++)
-                    spawnEnemy(enemies, slot, &yellow, MAP1_BOUND_MIN, MAP1_BOUND_MAX);
-                for (int n = 0; n < goldCount;   n++, slot++)
-                    spawnEnemy(enemies, slot, &gold,   MAP1_BOUND_MIN, MAP1_BOUND_MAX);
-            }
+    DrawTexturePro(frame,
+        (Rectangle){ 0.0f, 0.0f, (float)frame.width * flip, (float)frame.height },
+        (Rectangle){ p->x, p->y, (float)frame.width * 2.0f, (float)frame.height * 2.0f },
+        (Vector2){ (float)frame.width, (float)frame.height },
+        0.0f, WHITE);
 
-            // enemy animation
-            enemyFrameTimer += deltatime;
-            if (enemyFrameTimer >= 0.15f) {
-                enemyFrame      = (enemyFrame + 1) % 3;
-                enemyFrameTimer = 0.0f;
-            }
+    // Draw equipped weapon rotated toward the mouse cursor
+    float angle   = atan2f(mouseWorld.y - p->y, mouseWorld.x - p->x) * RAD2DEG;
+    float flipY   = (mouseWorld.x < p->x) ? -1.0f : 1.0f;
+    Texture2D tex = p->currentweapon.weapon_texture;
 
-            // Enemy AI
-            for (int i = 0; i < MAX_ENEMIES; i++)
-            {
-                if (!enemies[i].active) continue;
+    DrawTexturePro(tex,
+        (Rectangle){ 0.0f, 0.0f, (float)tex.width, (float)tex.height * flipY },
+        (Rectangle){ p->x, p->y + 5.0f, (float)tex.width * 1.5f, (float)tex.height * 1.5f },
+        (Vector2){ 0.0f, (float)(tex.height * 1.5f) / 2.0f },
+        angle, WHITE);
+}
 
-                // Direction vector from enemy to player
-                float toPlayerX = player1.x - enemies[i].x;
-                float toPlayerY = player1.y - enemies[i].y;
-                float dist      = sqrtf(toPlayerX * toPlayerX + toPlayerY * toPlayerY);
-                // pythagorean theorem sqrt(x^2 + y^2)
+void drawHUD(const struct player* p, const struct BossState* boss,
+             RoundPhase phase, int currentRound, Vector2 mouseScreen)
+{
+    // Custom crosshair at screen mouse position
+    Texture2D ch = p->currentweapon.crosshair_texture;
+    DrawTexture(ch, (int)mouseScreen.x - ch.width / 2, (int)mouseScreen.y - ch.height / 2, WHITE);
 
-                if (dist > 1.0f) { // avoid divide-by-zero when exactly on top
-                    enemies[i].x += (toPlayerX / dist) * enemies[i].speed * deltatime;
-                    enemies[i].y += (toPlayerY / dist) * enemies[i].speed * deltatime;
-                }
+    // Weapon info & controls hint
+    DrawText(TextFormat("Weapon: %s", p->currentweapon.name), 10, 10, 20, DARKGRAY);
+    DrawText("Hold Left Click to Shoot | Press 1-5 to switch", 10, 40, 20, LIGHTGRAY);
 
-                // Contact damage: only when touching and cooldown has expired
-                if (dist < 35.0f && playerDmgCooldown <= 0.0f) {
-                    player1.health    = player1.health - enemies[i].damage; // damage
-                    playerDmgCooldown  = 0.6f; // some time so no instakill
-                    PlaySound(snd_damage);
-                }
-            }
+    // Player health bar (bottom-left)
+    int hpFill = (int)(200 * ((float)p->health / (float)PLAYER_MAX_HEALTH));
+    if (hpFill < 0) hpFill = 0;
+    DrawRectangle(10, SCREEN_HEIGHT - 28, 200, 18, DARKGRAY);
+    DrawRectangle(10, SCREEN_HEIGHT - 28, hpFill, 18, p->health > 40 ? GREEN : RED);
+    DrawText(TextFormat("HP: %d", p->health > 0 ? p->health : 0),
+             10, SCREEN_HEIGHT - 50, 20, WHITE);
 
-            // Bullets hitting enemy
-            for (int b = 0; b < max_bullets; b++) {
-                if (!bullets[b].active) continue; // skips inactive bullets
+    // Round counter (top-right during wave phases)
+    if (phase == PHASE_FIGHTING || phase == PHASE_INTERMISSION) {
+        DrawText(TextFormat("Round: %d / %d", currentRound + 1, TOTAL_WAVES),
+                 SCREEN_WIDTH - 210, 10, 24, YELLOW);
+    }
 
-                for (int e = 0; e < MAX_ENEMIES; e++) { // check all enemy
+    // Boss health bar & active pattern label (top-center)
+    if (phase == PHASE_BOSS && boss->entity.active) {
+        int bsFill = (int)(500 * ((float)boss->entity.health / (float)BOSS_MAX_HEALTH));
+        if (bsFill < 0) bsFill = 0;
+        DrawRectangle(SCREEN_WIDTH / 2 - 250, 10, 500, 22, DARKGRAY);
+        DrawRectangle(SCREEN_WIDTH / 2 - 250, 10, bsFill, 22, MAROON);
+        DrawText("BOSS", SCREEN_WIDTH / 2 - 22, 13, 20, WHITE);
 
-                    if (!enemies[e].active) continue; // if enemy not active skip
+        const char* patNames[] = { "Spiral", "Aimed Burst", "Ring Blast" };
+        DrawText(TextFormat("[ %s ]", patNames[boss->pattern]),
+                 SCREEN_WIDTH / 2 - 55, 40, 18, ORANGE);
+    }
+}
 
-                    float dx = bullets[b].x - enemies[e].x;
-                    float dy = bullets[b].y - enemies[e].y;
+void drawOverlays(RoundPhase phase, int currentRound, float intermissionTimer)
+{
+    if (phase == PHASE_INTERMISSION) {
+        DrawRectangle(0, 0, SCREEN_WIDTH, SCREEN_HEIGHT, (Color){ 0, 0, 0, 130 });
+        DrawText(TextFormat("ROUND %d CLEAR!", currentRound + 1),
+                 SCREEN_WIDTH / 2 - 195, SCREEN_HEIGHT / 2 - 36, 52, YELLOW);
+        DrawText(TextFormat("Next round in %.0f...", INTERMISSION_DURATION - intermissionTimer),
+                 SCREEN_WIDTH / 2 - 130, SCREEN_HEIGHT / 2 + 28, 28, WHITE);
+    }
 
-                    // pythagorus theorem again
-                    if (sqrtf(dx*dx + dy*dy) < 20.0f) {         // hit radius
+    if (phase == PHASE_GAMEOVER) {
+        DrawRectangle(0, 0, SCREEN_WIDTH, SCREEN_HEIGHT, (Color){ 0, 0, 0, 170 });
+        DrawText("GAME OVER", SCREEN_WIDTH / 2 - 180, SCREEN_HEIGHT / 2 - 50, 72, RED);
+        // NOTE: "6 rounds" counts the 5 waves + boss stage
+        DrawText(TextFormat("Survived %d / 6 rounds", currentRound + 1),
+                 SCREEN_WIDTH / 2 - 165, SCREEN_HEIGHT / 2 + 40, 28, LIGHTGRAY);
+        DrawText("Close the window to quit",
+                 SCREEN_WIDTH / 2 - 130, SCREEN_HEIGHT / 2 + 84, 22, GRAY);
+    }
 
-                        enemies[e].health -= player1.currentweapon.damage;
-                        bullets[b].active  = false; // bullet is consumed on hit
+    if (phase == PHASE_WIN) {
+        DrawRectangle(0, 0, SCREEN_WIDTH, SCREEN_HEIGHT, (Color){ 0, 0, 0, 170 });
+        DrawText("YOU WIN!", SCREEN_WIDTH / 2 - 150, SCREEN_HEIGHT / 2 - 56, 80, GOLD);
+        DrawText("The desert is safe for now...",
+                 SCREEN_WIDTH / 2 - 210, SCREEN_HEIGHT / 2 + 44, 28, WHITE);
+        DrawText("Close the window to quit",
+                 SCREEN_WIDTH / 2 - 130, SCREEN_HEIGHT / 2 + 86, 22, GRAY);
+    }
+}
 
-                        // Start the death linger instead of instantly removing the enemy
-                        if (enemies[e].health <= 0) {
-                            enemies[e].active    = false;
-                            enemies[e].isDead    = true;
-                            enemies[e].deathTimer = 0.0f;
-                        }
-                        break; // one bullet can only hit one enemy
-                    }
-                }
-            }
+// ─── 6. Main Game Loop ────────────────────────────────────────────────────────
 
-            // Dead enemies show their corpse sprite for DEATH_LINGER_TIME seconds.
-            for (int i = 0; i < MAX_ENEMIES; i++) {
-                if (!enemies[i].isDead) continue;
-                enemies[i].deathTimer += deltatime;
-                if (enemies[i].deathTimer >= DEATH_LINGER_TIME)
-                    enemies[i].isDead = false; 
-            }
+int main(void)
+{
+    // Window & audio setup
+    InitWindow(SCREEN_WIDTH, SCREEN_HEIGHT, "PF project demo");
+    HideCursor();
+    SetTargetFPS(60);
+    InitAudioDevice();
 
-            // if all enemies are dead goes to next round or boss fight
-            int stillAround = 0;
-            for (int i = 0; i < MAX_ENEMIES; i++)
-                if (enemies[i].active) stillAround = 1; // if any enemy alive it stays 1 and does not enter next stage
+    struct Assets assets = loadAssets();
+    PlayMusicStream(assets.mus_phase1);
 
-            if (stillAround == 0) {
-                if (currentRound < 4) {
-                    // More waves to go enter intermission stage then next round
-                    phase           = PHASE_INTERMISSION;
-                    intermissionTimer = 0.0f;
-                } else {
-                    phase        = PHASE_BOSS;
-                    currentState = STATE_MAP2;
-                    StopMusicStream(mus_phase1);
-                    PlayMusicStream(mus_boss);   // ← add these two
-                    
-                    // places player 2 in map below boss
-                    player1.x = MAP_PIXEL_SIZE / 2.0f;
-                    player1.y = MAP_PIXEL_SIZE / 2.0f + 300.0f; 
+    // Core entities & templates
+    struct player player1;
+    initPlayer(&player1);
 
-                    // Activate boss at the north of the arena
-                    boss.active = true;
-                    boss.health = 500;
-                    boss.x      = MAP_PIXEL_SIZE / 2.0f;
-                    boss.y      = MAP2_BOUND_MIN + 120.0f;
+    struct weapon weapons[WEAPON_COUNT];
+    initWeapons(weapons);
+    player1.currentweapon = weapons[0]; // start with Pistol
 
-                    // Clear stray player bullets so the arena starts clean
-                    for (int i = 0; i < max_bullets; i++) bullets[i].active = false;
-                }
-            }
+    struct enemy blue, yellow, gold;
+    struct BossState boss = { 0 };
+    initEnemyTemplates(&blue, &yellow, &gold, &boss.entity);
 
-            // player dies
-            if (player1.health <= 0 && !playerDeathPlaying) {
-                playerDeathPlaying = true;
-                playerDeathTimer   = 0.0f;
-            }
-        } // end of fighting loop
+    // Pools
+    struct bullet bullets[MAX_PLAYER_BULLETS];
+    struct bullet ebullets[MAX_ENEMY_BULLETS];
+    struct enemy  enemies[MAX_ENEMIES];
+    initBulletPool(bullets, MAX_PLAYER_BULLETS);
+    initBulletPool(ebullets, MAX_ENEMY_BULLETS);
+    initEnemyPool(enemies, MAX_ENEMIES);
 
-        // intermission break
-        if (phase == PHASE_INTERMISSION)
-        {
-            intermissionTimer += deltatime;
+    // Camera setup
+    Camera2D camera = { 0 };
+    camera.target   = (Vector2){ player1.x, player1.y };
+    camera.offset   = (Vector2){ SCREEN_WIDTH / 2.0f, SCREEN_HEIGHT / 2.0f };
+    camera.zoom     = 1.0f;
+
+    // Wave table: { blue, yellow, gold } counts for each of the 5 waves
+    const int roundConfig[TOTAL_WAVES][3] = {
+        { 2, 0, 0 },
+        { 3, 2, 0 },
+        { 4, 2, 1 },
+        { 4, 4, 2 },
+        { 6, 4, 3 },
+    };
+
+    // Match state
+    GameState  currentState       = STATE_MAP1;
+    RoundPhase phase              = PHASE_FIGHTING;
+    int        currentRound       = 0;
+    bool       needsSpawn         = true;
+    int        enemyFrame         = 0;
+    float      enemyFrameTimer    = 0.0f;
+    float      playerDmgCooldown  = 0.0f;
+    float      intermissionTimer  = 0.0f;
+    float      playerDeathTimer   = 0.0f;
+    bool       playerDeathPlaying = false;
+
+    // Main loop
+    while (!WindowShouldClose()) {
+        float dt          = GetFrameTime();
+        float currentTime = (float)GetTime();
+
+        UpdateMusicStream(assets.mus_phase1);
+        UpdateMusicStream(assets.mus_boss);
+        UpdateMusicStream(assets.mus_running);
+
+        Vector2 mouseScreen = GetMousePosition();
+        Vector2 mouseWorld  = GetScreenToWorld2D(mouseScreen, camera);
+        playerDmgCooldown  -= dt;
+
+        // ── Update ────────────────────────────────────────────────────────────
+        handleWeaponSwitch(&player1, weapons);
+        updatePlayer(&player1, currentState, dt, &assets);
+        updateCameraFollow(&camera, &player1, mouseWorld, dt);
+        handlePlayerShooting(&player1, bullets, mouseWorld, currentTime, &assets);
+        updateBullets(bullets, MAX_PLAYER_BULLETS, dt, -3000.0f, 4000.0f, -3000.0f, 4000.0f);
+
+        updateWaveSystem(enemies, bullets, &player1, &boss,
+                         &blue, &yellow, &gold, roundConfig,
+                         currentRound, &needsSpawn,
+                         &enemyFrame, &enemyFrameTimer,
+                         &playerDmgCooldown, &intermissionTimer,
+                         &phase, &currentState,
+                         &playerDeathPlaying, &playerDeathTimer,
+                         &assets, dt);
+
+        if (phase == PHASE_INTERMISSION) {
+            intermissionTimer += dt;
             if (intermissionTimer >= INTERMISSION_DURATION) {
-                currentRound++;     // advance to next round (0-indexed)
-                needsSpawn = true;  // let the wave logic spawn enemies next frame
+                currentRound++;
+                needsSpawn = true;
                 phase      = PHASE_FIGHTING;
             }
         }
 
-        // player is dead lets the sprite stay after death
         if (playerDeathPlaying) {
-            playerDeathTimer += deltatime;
-            if (playerDeathTimer >= DEATH_LINGER_TIME)
+            playerDeathTimer += dt;
+            if (playerDeathTimer >= DEATH_LINGER_TIME) {
                 phase = PHASE_GAMEOVER;
-        }
-
-        // BOSS
-        // RoundPhase phase = PHASE_BOSS;
-        // boss.active = true;
-        // currentState  = STATE_MAP2;
-        if (phase == PHASE_BOSS && boss.active)
-        {
-            // boss spawns in centre
-            float arenaX      = MAP_PIXEL_SIZE / 2.0f;
-            float arenaY      = MAP_PIXEL_SIZE / 2.0f;
-
-            // small circle orbit where boss sits and moves it in a circle
-            float offsetX     = boss.x - arenaX; // Arenax and y are 630 half of 1260
-            float offsetY     = boss.y - arenaY;
-            float orbitAngle  = atan2f(offsetY, offsetX) + 0.35f * deltatime; // slow rotation
-            float orbitRadius = 240.0f;
-            boss.x = arenaX + cosf(orbitAngle) * orbitRadius;
-            boss.y = arenaY + sinf(orbitAngle) * orbitRadius;
-
-            // boss animation
-            bossFrameTimer += deltatime;
-            if (bossFrameTimer >= 0.15f) {
-                bossFrame      = (bossFrame + 1) % 3;
-                bossFrameTimer = 0.0f;
-            }
-
-            // changes shooting pattern every 5 seconds
-            bossPatternTimer += deltatime;
-            if (bossPatternTimer >= 5.0f) {
-                bossPattern      = (bossPattern + 1) % 3; // picks 1 to 3 for it
-                bossPatternTimer = 0.0f;
-                bossShootTimer   = 0.0f; // reset shot timer on pattern change
-            }
-
-            bossShootTimer += deltatime;
-
-            // Pattern 0 spiral
-
-            if (bossPattern == 0 && bossShootTimer >= 0.15f) {
-                bossSpiralAngle += 22.5f * DEG2RAD;
-                for (int shot = 0; shot < 8; shot++) {
-                    float angle = bossSpiralAngle + shot * (360.0f / 8.0f) * DEG2RAD;
-                    fireEnemyBullet(ebullets, MAX_ENEMY_BULLETS, boss.x, boss.y, angle, 200.0f);
-                }
-                // changes angle for every shot making a spiral pattern
-                bossShootTimer = 0.0f;
-            }
-
-            // Pattern 1 aimed burst
-            else if (bossPattern == 1 && bossShootTimer >= 0.55f) {
-                float aimAngle = atan2f(player1.y - boss.y, player1.x - boss.x);
-                for (int shot = -2; shot <= 2; shot++) { // 5 shots spread across 48 degrees
-                    float angle = aimAngle + shot * 12.0f * DEG2RAD;
-                    fireEnemyBullet(ebullets, MAX_ENEMY_BULLETS, boss.x, boss.y, angle, 200.0f);
-                }
-                bossShootTimer = 0.0f;
-            }
-
-            // Pattern 2 ring attack
-
-            else if (bossPattern == 2 && bossShootTimer >= 0.85f) {
-                for (int shot = 0; shot < 12; shot++) {
-                    float angle = shot * (360.0f / 12.0f) * DEG2RAD;
-                    fireEnemyBullet(ebullets, MAX_ENEMY_BULLETS, boss.x, boss.y, angle, 200.0f);
-                }
-                bossShootTimer = 0.0f;
-            }
-
-            // update enemy bullets
-            for (int i = 0; i < MAX_ENEMY_BULLETS; i++) {
-                if (!ebullets[i].active) continue;
-                ebullets[i].prevX = ebullets[i].x;
-                ebullets[i].prevY = ebullets[i].y;
-                ebullets[i].x    += ebullets[i].dx * deltatime;
-                ebullets[i].y    += ebullets[i].dy * deltatime;
-
-                // Deactivate once the bullet leaves the map bounds
-                if (ebullets[i].x < -200 || ebullets[i].x > MAP_PIXEL_SIZE + 200 ||
-                    ebullets[i].y < -200 || ebullets[i].y > MAP_PIXEL_SIZE + 200)
-                    ebullets[i].active = false;
-            }
-
-            // bullets hitting boss
-            for (int b = 0; b < max_bullets; b++) {
-                if (!bullets[b].active) continue;
-                float dx = bullets[b].x - boss.x;
-                float dy = bullets[b].y - boss.y;
-                if (sqrtf(dx*dx + dy*dy) < 32.0f) { // boss hit radius slightly larger
-                    boss.health       -= player1.currentweapon.damage;
-                    bullets[b].active  = false;
-                }
-            }
-
-            // boss bullets hitting me
-            for (int i = 0; i < MAX_ENEMY_BULLETS; i++) {
-                if (!ebullets[i].active) continue;
-                float dx = ebullets[i].x - player1.x;
-                float dy = ebullets[i].y - player1.y;
-                if (sqrtf(dx*dx + dy*dy) < 18.0f && playerDmgCooldown <= 0.0f) {
-                    player1.health     -= boss.damage;
-                    ebullets[i].active  = false; // bullet is destroyed on hit
-                    playerDmgCooldown   = 0.2f;
-                }
-            }
-
-            // if you beat boss u win
-            if (boss.health <= 0) { boss.active = false; phase = PHASE_WIN; }
-
-            // Trigger death linger before game over to show death sprite
-            if (player1.health <= 0 && !playerDeathPlaying) {
-                playerDeathPlaying = true;
-                playerDeathTimer   = 0.0f;
-                PlaySound(snd_gameover);   // ← add this
-                StopMusicStream(mus_phase1);
-                StopMusicStream(mus_boss);
             }
         }
 
-        // DRAWING STEP
+        updateBoss(&boss, ebullets, bullets, &player1,
+                   &playerDmgCooldown, &phase,
+                   &playerDeathPlaying, &playerDeathTimer,
+                   &assets, dt);
+
+        // ── Draw ──────────────────────────────────────────────────────────────
         BeginDrawing();
-            ClearBackground(BLACK); // makes stuff behind map black
+            ClearBackground(BLACK);
+
             BeginMode2D(camera);
-
-            // draw map white is basically transparent so we are just drawing the map
-            if (currentState == STATE_MAP1)
-            {
-                DrawTexture(map1_texture, 0, 0, WHITE); // purple night desert
-            }
-            else // STATE_MAP2
-            {
-                DrawTexture(map2_texture, 0, 0, WHITE); // sandy day desert
-            }
-
-/*DrawTexturePro(texture, source, destination, origin, rotation, tint)
-        this is the function we use to draw sprites
-  Rectangle(x,y,width,height)
-  DrawRectangle(x, y, width, height, color)
-  DrawCircle(x, y, radius, color)
-  DrawText("abc", x, y, font size, color)
-*/
-            
-            // drawing enemies during waves
-            if (phase == PHASE_FIGHTING || phase == PHASE_INTERMISSION)
-            {
-                for (int i = 0; i < MAX_ENEMIES; i++) {
-                    // corpse sprite
-                    if (enemies[i].isDead) {
-                        Texture2D* corpse = &enemies[i].deadsprite;
-                        DrawTexturePro(*corpse,
-                            (Rectangle){0, 0, (float)corpse->width, (float)corpse->height},
-                            (Rectangle){enemies[i].x, enemies[i].y,
-                                        (float)corpse->width  * 1.5f,
-                                        (float)corpse->height * 1.5f},
-                            (Vector2){(float)corpse->width  * 0.75f,
-                                      (float)corpse->height * 0.75f},
-                            0.0f, WHITE); continue; // skip live-enemy drawing below
-                    }
-
-                    if (!enemies[i].active) continue;
-                    // enemies sprite 
-                    Texture2D* frame = enemies[i].frames;
-                    DrawTexturePro(frame[enemyFrame],
-                        (Rectangle){0, 0, (float)frame[enemyFrame].width, (float)frame[enemyFrame].height},
-                        (Rectangle){enemies[i].x, enemies[i].y,
-                                    (float)frame[enemyFrame].width  * 1.5f,
-                                    (float)frame[enemyFrame].height * 1.5f},
-                        (Vector2){(float)frame[enemyFrame].width  * 0.75f,
-                                  (float)frame[enemyFrame].height * 0.75f},
-                        0.0f, WHITE);
-
-                    // health bar above enemy
-                    int barWidth = 40;
-                    int maxHP    = (enemies[i].damage == 10) ? 50
-                                 : (enemies[i].damage == 15) ? 75 : 100; // inferred by type
-                    int fillWidth = (int)(barWidth * ((float)enemies[i].health / maxHP));
-                    DrawRectangle((int)enemies[i].x - barWidth/2, (int)enemies[i].y - 32, barWidth,    5, DARKGRAY);
-                    DrawRectangle((int)enemies[i].x - barWidth/2, (int)enemies[i].y - 32, fillWidth,   5, GREEN);
+                drawMap(currentState, &assets);
+                if (phase == PHASE_FIGHTING || phase == PHASE_INTERMISSION) {
+                    drawEnemies(enemies, enemyFrame);
                 }
-            }
-
-            // boss 3x scale 
-            if (phase == PHASE_BOSS && boss.active) {
-                Texture2D* big_frame = boss.frames;
-                DrawTexturePro(big_frame[bossFrame],
-                    (Rectangle){0, 0, (float)big_frame[bossFrame].width, (float)big_frame[bossFrame].height},
-                    (Rectangle){boss.x, boss.y,
-                                (float)big_frame[bossFrame].width  * 3.0f,
-                                (float)big_frame[bossFrame].height * 3.0f},
-                    (Vector2){(float)big_frame[bossFrame].width  * 1.5f,
-                              (float)big_frame[bossFrame].height * 1.5f},
-                    0.0f, RED);
-
-                // World-space health bar directly above the boss sprite
-                int bossBarW  = 90;
-                int bossBarFill = (int)(bossBarW * ((float)boss.health / 500.0f));
-                if (bossBarFill < 0) bossBarFill = 0;
-                DrawRectangle((int)boss.x - bossBarW/2, (int)boss.y - 72, bossBarW,    8, DARKGRAY);
-                DrawRectangle((int)boss.x - bossBarW/2, (int)boss.y - 72, bossBarFill, 8, MAROON);
-            }
-
-            // boss projectile very fancy
-            for (int i = 0; i < MAX_ENEMY_BULLETS; i++) {
-                if (!ebullets[i].active) continue;
-                DrawCircle((int)ebullets[i].x, (int)ebullets[i].y, 8, ORANGE);
-                DrawCircle((int)ebullets[i].x, (int)ebullets[i].y, 4, YELLOW);
-            }
-
-            for (int i = 0; i < max_bullets; i++) { // draws each bullet
-                if (bullets[i].active) {
-                    if (bullets[i].hastrail) {
-                        DrawLineEx((Vector2){bullets[i].prevX, bullets[i].prevY}, (Vector2){bullets[i].x, bullets[i].y}, 1.0f, RED); \
-                        // DrawLineEx((Vector2){previous position}, (Vector 2){current position}, thickness, colour); line from player to mouse for sniper bullet trail
-                    }
-                    DrawCircle(bullets[i].x, bullets[i].y, 5, BLACK); // draws bullet
+                if (phase == PHASE_BOSS && boss.entity.active) {
+                    drawBoss(&boss);
                 }
-            }
-
-            // draw player
-            // dead player
-            if (playerDeathPlaying) {
-                // Draw the player dead sprite centred on player position
-                Texture2D dead = player1.deadsprite;
-                DrawTexturePro(dead,
-                    (Rectangle){0, 0, (float)dead.width, (float)dead.height},
-                    (Rectangle){player1.x, player1.y, (float)dead.width * 2.0f, (float)dead.height * 2.0f},
-                    (Vector2){(float)dead.width, (float)dead.height},
-                    0.0f, WHITE);
-            } else {
-
-            // FLIPPING FOR CHARACTER DIRECTION
-            float flip;
-            if (mouseWorld.x < player1.x)  flip = -1.0f; // looiking left
-            else                           flip =  1.0f; // Look Right
-
-            Rectangle source_rectangle = { 0.0f, // Start x on texture
-                                           0.0f, // Start y on texture
-                                        (float)player1.walkingframes[player1.currentframe].width * flip, // width -1 mirrors it
-                                        (float)player1.walkingframes[player1.currentframe].height };     // height same
-
-            Rectangle destination_rectangle = { player1.x, // x and y position of player
-                                                player1.y,
-                                                (float)player1.walkingframes[player1.currentframe].width  * 2.0f,  // 2x size for visibility
-                                                (float)player1.walkingframes[player1.currentframe].height * 2.0f };
-
-            Vector2 origin = { (float)player1.walkingframes[player1.currentframe].width,
-                               (float)player1.walkingframes[player1.currentframe].height };
-
-            DrawTexturePro(player1.walkingframes[player1.currentframe], // what to draw
-                           source_rectangle,              // which part of texture to use all of it i guess
-                           destination_rectangle,         // how big to draw it and where the 2x one
-                           origin,                        // center part of it
-                           0.0f,                          // rotation (none)
-                           WHITE);                        // WHITE = no tint, just draw the texture as is
-
-            // Weapon drawing including FLIP functionality
-            float angle = atan2f(mouseWorld.y - player1.y, mouseWorld.x - player1.x) * RAD2DEG; // angle from player to mouse
-
-            float weaponFlipY;  // flips weapon on light side if needed same logic as above
-            if (mouseWorld.x < player1.x) weaponFlipY = -1.0f;
-            else                          weaponFlipY =  1.0f;
-
-            Rectangle weapon_source = { 0.0f, 0.0f, (float)player1.currentweapon.weapon_texture.width, (float)player1.currentweapon.weapon_texture.height * weaponFlipY };
-
-            Rectangle weapon_destination = { player1.x, player1.y + 5, // offset for gun
-                                            (float)player1.currentweapon.weapon_texture.width  * 1.5f,
-                                            (float)player1.currentweapon.weapon_texture.height * 1.5f }; // 1.5 scale
-
-            Vector2 weapon_origon = { 0.0f, (float)(player1.currentweapon.weapon_texture.height * 1.5f) / 2.0f };
-
-            DrawTexturePro(player1.currentweapon.weapon_texture, weapon_source, weapon_destination, weapon_origon, angle, WHITE);
-
-
-            } 
-
+                drawBullets(bullets, ebullets);
+                drawPlayer(&player1, mouseWorld, playerDeathPlaying);
             EndMode2D();
 
-            // draw crosshair asset at screen position
-            DrawTexture(player1.currentweapon.crosshair_texture, mouseScreen.x - player1.currentweapon.crosshair_texture.width/2, mouseScreen.y - player1.currentweapon.crosshair_texture.height/2, WHITE);
-
-            // HUD improve laterr
-            DrawText(TextFormat("Weapon: %s", player1.currentweapon.name), 10, 10, 20, DARKGRAY);
-            DrawText("Hold Left Click to Shoot | Press 1-5 to switch", 10, 40, 20, LIGHTGRAY);
-
-                
-            //  Player health bar (bottom-left, always visible) 
-            int hpFill = (int)(200 * ((float)player1.health / 100.0f));
-            if (hpFill < 0) hpFill = 0;
-            DrawRectangle(10, screen_height - 28, 200, 18, DARKGRAY);
-            DrawRectangle(10, screen_height - 28, hpFill, 18,
-                          player1.health > 40 ? GREEN : RED); // turns red when low
-            DrawText(TextFormat("HP: %d", player1.health > 0 ? player1.health : 0),
-                     10, screen_height - 50, 20, WHITE);
-
-            // Round counter (top-right, shown during wave phases) 
-            if (phase == PHASE_FIGHTING || phase == PHASE_INTERMISSION)
-                DrawText(TextFormat("Round: %d / 5", currentRound + 1),
-                         screen_width - 210, 10, 24, YELLOW);
-
-            // Boss health bar (top-centre wide bar, shown during boss phase)
-            if (phase == PHASE_BOSS && boss.active) {
-                int bsFill = (int)(500 * ((float)boss.health / 500.0f));
-                if (bsFill < 0) bsFill = 0;
-                DrawRectangle(screen_width/2 - 250, 10, 500, 22, DARKGRAY);
-                DrawRectangle(screen_width/2 - 250, 10, bsFill, 22, MAROON);
-                DrawText("BOSS", screen_width/2 - 22, 13, 20, WHITE);
-
-                // Show the current pattern so the player knows what to expect next
-                const char* patNames[] = { "Spiral", "Aimed Burst", "Ring Blast" };
-                DrawText(TextFormat("[ %s ]", patNames[bossPattern]),
-                         screen_width/2 - 55, 40, 18, ORANGE);
-            }
-
-            // intermission show case
-            if (phase == PHASE_INTERMISSION) {
-                DrawRectangle(0, 0, screen_width, screen_height, (Color){0, 0, 0, 130});
-                DrawText(TextFormat("ROUND %d CLEAR!", currentRound + 1),
-                         screen_width/2 - 195, screen_height/2 - 36, 52, YELLOW);
-                DrawText(TextFormat("Next round in %.0f...",
-                         INTERMISSION_DURATION - intermissionTimer),
-                         screen_width/2 - 130, screen_height/2 + 28, 28, WHITE);
-            }
-
-            // ─── Game Over overlay ─────────────────────────────────────────────
-            if (phase == PHASE_GAMEOVER) {
-                DrawRectangle(0, 0, screen_width, screen_height, (Color){0, 0, 0, 170});
-                DrawText("GAME OVER", screen_width/2 - 180, screen_height/2 - 50, 72, RED);
-                DrawText(TextFormat("Survived %d / 6 rounds", currentRound + 1),
-                         screen_width/2 - 165, screen_height/2 + 40, 28, LIGHTGRAY);
-                DrawText("Close the window to quit",
-                         screen_width/2 - 130, screen_height/2 + 84, 22, GRAY);
-            }
-
-            // win overlay
-            if (phase == PHASE_WIN) {
-                DrawRectangle(0, 0, screen_width, screen_height, (Color){0, 0, 0, 170});
-                DrawText("YOU WIN!", screen_width/2 - 150, screen_height/2 - 56, 80, GOLD);
-                DrawText("The desert is safe for now...",
-                         screen_width/2 - 210, screen_height/2 + 44, 28, WHITE);
-                DrawText("Close the window to quit",
-                         screen_width/2 - 130, screen_height/2 + 86, 22, GRAY);
-            }
-
+            drawHUD(&player1, &boss, phase, currentRound, mouseScreen);
+            drawOverlays(phase, currentRound, intermissionTimer);
         EndDrawing();
     }
 
-    // Unloading assets
-    UnloadTexture(pistol.weapon_texture);
-    UnloadTexture(pistol.crosshair_texture);
-    UnloadTexture(smg.weapon_texture);
-    UnloadTexture(smg.crosshair_texture);
-    UnloadTexture(sniper.weapon_texture);
-    UnloadTexture(sniper.crosshair_texture);
-    UnloadTexture(rifle.weapon_texture);
-    UnloadTexture(rifle.crosshair_texture);
-    UnloadTexture(shotgun.weapon_texture);
-    UnloadTexture(shotgun.crosshair_texture);
+    // Cleanup
+    for (int i = 0; i < WEAPON_COUNT; i++) {
+        UnloadTexture(weapons[i].weapon_texture);
+        UnloadTexture(weapons[i].crosshair_texture);
+    }
+
     UnloadTexture(player1.deadsprite);
     UnloadTexture(blue.deadsprite);
     UnloadTexture(yellow.deadsprite);
     UnloadTexture(gold.deadsprite);
-    UnloadTexture(boss.deadsprite);
+    UnloadTexture(boss.entity.deadsprite);
 
-    for (int i = 0; i < 3; i++) {
+    for (int i = 0; i < ANIM_FRAME_COUNT; i++) {
         UnloadTexture(player1.walkingframes[i]);
         UnloadTexture(blue.frames[i]);
         UnloadTexture(yellow.frames[i]);
         UnloadTexture(gold.frames[i]);
-        UnloadTexture(boss.frames[i]);
+        UnloadTexture(boss.entity.frames[i]);
     }
 
-    // Unload map textures
-    UnloadTexture(map1_texture);
-    UnloadTexture(map2_texture);
-
-    UnloadSound(snd_rifle);
-    UnloadSound(snd_smg);
-    UnloadSound(snd_sniper);
-    UnloadSound(snd_shotgun);
-    UnloadSound(snd_damage);
-    UnloadSound(snd_gameover);
-    UnloadMusicStream(mus_phase1);
-    UnloadMusicStream(mus_boss);
-    UnloadMusicStream(mus_run);
+    unloadAssets(&assets);
     CloseAudioDevice();
-
     CloseWindow();
     return 0;
 }
